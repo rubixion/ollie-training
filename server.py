@@ -3,8 +3,8 @@ Lookalike API for the Modal / Hugging Face Docker deployment (or any host).
 
     API_KEY=secret uvicorn server:app --port 7860
 
-POST /search   multipart: "file" (photo), optional "gender" = any | female | male (default any; "auto" = any,
-               the face-based gender guess was removed with InsightFace on 2026-10-04),
+POST /search   multipart: "file" (photo), optional "gender" = any | auto | female | male (default any; "auto" = guessed from
+               the recorded gender of the nearest celebrity photos, no filter when unsure),
                optional "category" = any | actor | musician | footballer (default any)
                header "X-Api-Key"
   -> {"face_found": bool,
@@ -56,6 +56,7 @@ TOP_N     = 5
 MODE      = "CNN Only (best image)"  # response key kept for older frontends
 SCORE     = os.environ.get("SCORE", "best")  # each person's score = their single best photo (owner, 2026-09-25); SCORE=top2 averages their 2 best
 GENDER    = {"female": "F", "male": "M"}
+GUESS_K, GUESS_SHARE = 25, 0.8  # "auto" gender: 25 nearest photos, 80% must agree (_guess_gender)
 CATEGORY_NAMES = ("actor", "musician", "footballer")
 
 if not API_KEY:
@@ -124,10 +125,22 @@ def _thumb(player, idx):
     return None
 
 
-def _allowed(gender):
+def _guess_gender(dist):
+    """"auto": the recorded (Wikidata) gender of the photo's GUESS_K nearest index photos with a known gender.
+    Only a clear vote (GUESS_SHARE or more one way) counts, else None = no filter. No third-party gender model
+    (InsightFace's was non-commercial, removed 2026-10-04)."""
+    known = np.isin(GENDERS, ("F", "M"))
+    near = np.argpartition(np.where(known, dist, np.inf), GUESS_K)[:GUESS_K]
+    f = (GENDERS[near] == "F").mean()
+    return "female" if f >= GUESS_SHARE else "male" if f <= 1 - GUESS_SHARE else None
+
+
+def _allowed(gender, dist):
     """-> (bool mask per image or None, the gender filtered to or None). Only people whose recorded
     gender is known and different are left out; unknown/other genders are always shown."""
-    want = GENDER.get(gender)  # "auto"/"any"/unknown = no filter
+    if gender == "auto" and GENDERS is not None:
+        gender = _guess_gender(dist)
+    want = GENDER.get(gender)  # "any"/unknown/unsure guess = no filter
     if GENDERS is None or want is None:
         return None, None
     return GENDERS != ("M" if want == "F" else "F"), {"F": "female", "M": "male"}[want]
@@ -224,7 +237,7 @@ def search(file: UploadFile = File(...), gender: str = Form("any"), category: st
     with _lock:
         q_emb, found, _ = _embed(img)
         dist = np.linalg.norm(EMBS - q_emb, axis=1)
-        allowed, gender_used = _allowed(gender)
+        allowed, gender_used = _allowed(gender, dist)
         in_cat, category_used = _category(category)
         if in_cat is not None:
             allowed = in_cat if allowed is None else allowed & in_cat
