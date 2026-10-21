@@ -56,7 +56,7 @@ TOP_N     = 5
 MODE      = "CNN Only (best image)"  # response key kept for older frontends
 SCORE     = os.environ.get("SCORE", "best")  # each person's score = their single best photo (owner, 2026-09-25); SCORE=top2 averages their 2 best
 GENDER    = {"female": "F", "male": "M"}
-GUESS_K, GUESS_SHARE = 25, 0.8  # "auto" gender: 25 nearest photos, 80% must agree (_guess_gender)
+GUESS_K, GUESS_SHARE = 25, 0.7  # "auto" gender: 25 nearest photos, 70% must agree (_guess_gender); tested 94% decided, 99.5% right
 CATEGORY_NAMES = ("actor", "musician", "footballer")
 
 if not API_KEY:
