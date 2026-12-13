@@ -53,6 +53,8 @@ HERE      = os.path.dirname(os.path.abspath(__file__))
 API_KEY   = os.environ.get("API_KEY")
 MAX_BYTES = 8 * 1024 * 1024  # upload cap
 TOP_N     = 5
+GROUP_N   = 20  # mode "groups": rows per category x gender, so the site can filter, hide and show more with no new search
+GROUP_THUMBS = 10  # base64 thumbnails only for each group's top 10 (the most the site shows); thumbs="url" sends none
 MODE      = "CNN Only (best image)"  # response key kept for older frontends
 SCORE     = os.environ.get("SCORE", "best")  # each person's score = their single best photo (owner, 2026-09-25); SCORE=top2 averages their 2 best
 GENDER    = {"female": "F", "male": "M"}
@@ -229,10 +231,45 @@ def landmarks(file: UploadFile = File(...), x_api_key: str = Header(default=""))
     }
 
 
+def _groups(dist, found, thumbs):
+    """mode "groups" (ollie-frontend LOOKALIKE_SETTINGS): one embedding and one distance pass already done; this is only
+    masking the same distances. For each category (actor, musician, footballer, any) and gender (male, female, any) the
+    top GROUP_N people, each row tagged with its image index, categories and recorded gender. thumbs="url": no base64,
+    the site builds the image URL from the index (STATIC_THUMBS)."""
+    pretty = lambda n: n.replace("_", " ")
+    cats = lambda i: [k for k in CATEGORY_NAMES if CATEGORY is not None and CATEGORY[k][i]]
+    sex = lambda i: {"F": "female", "M": "male"}.get(str(GENDERS[i])) if GENDERS is not None else None
+    groups, show = {}, set()
+    for cat in (*CATEGORY_NAMES, "any"):
+        in_cat = _category(cat)[0]
+        for g in ("male", "female", "any"):
+            allowed = _allowed(g, dist)[0]
+            if in_cat is not None:
+                allowed = in_cat if allowed is None else allowed & in_cat
+            rows = rank_players(NAMES, dist, SCORE, allowed)[:GROUP_N]
+            groups[f"{cat}|{g}"] = [{"name": pretty(n), "score": round(s, 1), "idx": int(i), "cats": cats(i), "gender": sex(i)} for n, s, i in rows]
+            show.update((n, int(i)) for n, _, i in rows[:GROUP_THUMBS])
+    out = {"face_found": found, "gender_guess": _guess_gender(dist) if GENDERS is not None else None, "groups": groups}
+    if thumbs != "url":
+        out["thumbs"] = {str(i): t for n, i in show if (t := _thumb(n, i))}
+    people = {r["idx"] for rows in groups.values() for r in rows}
+    if CREDITS is not None:
+        out["credits"] = {str(i): json.loads(CREDITS[i]) for i in people if CREDITS[i]}
+    if KNOWN_FOR is not None:
+        out["known_for"] = {str(i): KNOWN_FOR[i] for i in people if KNOWN_FOR[i]}
+    return out
+
+
 @app.post("/search")
 def search(file: UploadFile = File(...), gender: str = Form("any"), category: str = Form("any"),
-           x_api_key: str = Header(default="")):
+           mode: str = Form(""), thumbs: str = Form(""), x_api_key: str = Header(default="")):
     img = _read_upload(file, x_api_key)
+
+    if mode == "groups":
+        with _lock:
+            q_emb, found, _ = _embed(img)
+            dist = np.linalg.norm(EMBS - q_emb, axis=1)
+            return _groups(dist, found, thumbs)
 
     with _lock:
         q_emb, found, _ = _embed(img)
@@ -249,7 +286,9 @@ def search(file: UploadFile = File(...), gender: str = Form("any"), category: st
         "gender_used": gender_used,
         "category_used": category_used,
         "modes": {MODE: [{"name": pretty(n), "score": round(s, 1)} for n, s, _ in rows]},
-        "thumbs": {pretty(n): t for n, _, i in rows if (t := _thumb(n, i))},
+        # thumbs="url" (STATIC_THUMBS): image indexes instead of base64; the site builds the URLs
+        "thumbs": {} if thumbs == "url" else {pretty(n): t for n, _, i in rows if (t := _thumb(n, i))},
+        "idx": {pretty(n): int(i) for n, _, i in rows},
     }
     if CREDITS is not None:
         out["credits"] = {pretty(n): json.loads(CREDITS[i]) for n, _, i in rows if CREDITS[i]}
